@@ -353,6 +353,16 @@ body{font-size:14px;line-height:1.45}
 kbd{font:600 11px ui-monospace,Menlo,monospace;padding:1px 6px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;background:var(--surface2)}
 .icon[aria-pressed="true"]{color:var(--gold-ink);border-color:var(--gold);background:var(--gold-soft)}
 
+/* ---------- Expenses grouped by category / date ---------- */
+.erow{display:grid;grid-template-columns:auto 1fr auto auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.erow:last-child{border-bottom:0}
+.erow .dt{min-width:44px;text-align:center;border:1px solid var(--line);border-radius:10px;padding:3px 5px;line-height:1.1}
+.erow .dt b{display:block;font:600 18px/1 var(--f-display)}
+.erow .dt span{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.erow.date .dot{margin:0 4px}
+.erow .ract{display:flex}
+@media (max-width:520px){.erow{grid-template-columns:auto 1fr auto;row-gap:0}.erow .ract{grid-column:2/4;justify-self:end;margin-top:-4px}.erow .ract .icon{width:30px;height:30px}}
+
 /* ---------- Tracker title ---------- */
 .brandwrap{display:flex;align-items:center;gap:2px;min-width:0}
 .brand{min-width:0;line-height:1.1}
@@ -582,8 +592,8 @@ const markSvg=()=>{const id='gm'+(++markN);return '<svg viewBox="0 0 32 32" aria
 const NAV=[['overview','Overview','Home'],['income','Income & balance','Income'],['expenses','Expenses','Spend'],['savings','Savings & investments','Savings'],['categories','Budgets','Budgets'],['loans','Loans','Loans'],['cards','Credit cards','Cards'],['rates','Currencies','FX'],['data','Settings & backup','Settings']];
 const DEFAULT_TITLE="Mitzikoi's Expense Tracker";
 /* App version: bump on every release (major.minor.patch). */
-const APP_VERSION='5.1.0';
-const APP_DATE='2026-11-28';
+const APP_VERSION='5.2.0';
+const APP_DATE='2026-11-29';
 /* Shown as e.g. "V4.0.2 | 2026 Nov 23" */
 const verLabel=()=>{const d=parseD(APP_DATE);return 'V'+APP_VERSION+' | '+d.getFullYear()+' '+d.toLocaleDateString('en-US',{month:'short'})+' '+d.getDate()};
 const ACCT={savings:'Bank savings',checking:'Checking / payroll',timedeposit:'Time deposit',ewallet:'E-wallet',investment:'Investment fund',stocks:'Stocks',crypto:'Crypto',retirement:'Retirement',other:'Other'};
@@ -647,6 +657,7 @@ function normalize(raw){
   if(typeof o.settings.lockHint!=='string')o.settings.lockHint='';
   ['expenses','income'].forEach(k=>{o[k]=o[k].filter(x=>x&&typeof x.date==='string')});
   o.expenses.forEach(e=>{if(!e.pay)e.pay='cash'});
+  o.income.forEach(i=>{if(i.taxMode!=='pct'&&i.taxMode!=='amt'){i.taxMode='none';i.taxValue=0}else i.taxValue=num(i.taxValue)||0});
   return o;
 }
 function initial(){
@@ -763,7 +774,18 @@ function monthSum(ym,catId){
   return sumConv(list,PRI(),S.rates,e=>e.amount,e=>e.currency);
 }
 function incomeIn(ym){return S.income.filter(i=>i.recurring?(i.date.slice(0,7)<=ym&&(!i.end||i.end>=ym)):i.date.slice(0,7)===ym)}
-function incomeSum(ym){return sumConv(incomeIn(ym),PRI(),S.rates,i=>i.amount,i=>i.currency)}
+/* Income tax per entry: a percentage of the amount, or a fixed amount (in the entry's currency) */
+function incTax(i){
+  const v=num(i.taxValue);if(!(v>0)||!(i.amount>0))return 0;
+  if(i.taxMode==='pct')return i.amount*Math.min(v,100)/100;
+  if(i.taxMode==='amt')return Math.min(v,i.amount);
+  return 0;
+}
+const incNet=i=>i.amount-incTax(i);
+const taxLabel=i=>i.taxMode==='pct'&&num(i.taxValue)>0?num(i.taxValue)+'%':i.taxMode==='amt'&&num(i.taxValue)>0?'fixed':'';
+function incomeSum(ym){return sumConv(incomeIn(ym),PRI(),S.rates,incNet,i=>i.currency)}
+function incomeTaxSum(ym){return sumConv(incomeIn(ym),PRI(),S.rates,incTax,i=>i.currency)}
+function incomeGrossSum(ym){return sumConv(incomeIn(ym),PRI(),S.rates,i=>i.amount,i=>i.currency)}
 /* Loan payments and card installments scheduled within a month (paid or not) */
 function duesIn(ym){
   const out=[];
@@ -773,8 +795,8 @@ function duesIn(ym){
   return sumConv(out,PRI(),S.rates,x=>x.amt,x=>x.cur);
 }
 function monthBalance(ym){
-  const inc=incomeSum(ym).total,exp=monthSum(ym).total,dues=S.settings.balanceDues?duesIn(ym).total:0,out=exp+dues;
-  return{inc,exp,dues,out,bal:inc-out,rate:inc>0?(inc-out)/inc*100:null};
+  const inc=incomeSum(ym).total,tax=incomeTaxSum(ym).total,exp=monthSum(ym).total,dues=S.settings.balanceDues?duesIn(ym).total:0,out=exp+dues;
+  return{inc,tax,gross:inc+tax,exp,dues,out,bal:inc-out,rate:inc>0?(inc-out)/inc*100:null};
 }
 function acctSum(list){return sumConv(list||S.accounts,PRI(),S.rates,a=>a.balance,a=>a.currency).total}
 function debtSum(){
@@ -906,7 +928,7 @@ function viewOverview(){
   return pageHead('Overview','Your month at a glance, in PHP and USD.','<button class="btn gold hide-sm" type="button" data-act="add-exp">'+ic('plus')+'Expense</button><button class="btn hide-sm" type="button" data-act="add-inc">'+ic('plus')+'Income</button>')+
   '<section class="hero"><div><p class="eyebrow">Balance for '+esc(monthName(ym))+'</p><div class="big'+(mb.bal<0?' neg':'')+'">'+balD.main+'</div><div class="big2">'+balD.sub+'</div>'+
     '<p class="muted" style="font-size:13px">'+(mb.inc>0?'Savings rate <b class="'+sgn(mb.rate)+'">'+mb.rate.toFixed(0)+'%</b> · ':'<a href="#income" style="text-decoration:underline">Add your monthly earnings</a> · ')+esc(delta)+'</p>'+pace(ym,cur.total)+skipped+'</div>'+
-    '<div class="stats">'+statD('Income',mb.inc,p,'pos')+statD('Expenses',mb.exp,p)+(S.settings.balanceDues?statD('Loan & card dues',mb.dues,p):'')+statD('Due in 30 days',due30.total,p)+'</div></section>'+
+    '<div class="stats">'+statD('Income',mb.inc,p,'pos',mb.tax>0?'after '+money(mb.tax,p)+' tax':'')+statD('Expenses',mb.exp,p)+(S.settings.balanceDues?statD('Loan & card dues',mb.dues,p):'')+statD('Due in 30 days',due30.total,p)+'</div></section>'+
   '<div class="kpis">'+kpi('Total savings',sav,p)+kpi('Net worth',sav-debt.total,p,sgn(sav-debt.total))+kpi('Loans left',debt.loans,p)+kpi('Card installments',debt.cards,p)+'</div>'+
   '<div class="grid2"><section class="panel"><h2>By category</h2>'+catBars(ym)+'</section>'+
   '<section class="panel"><h2>Coming up</h2>'+
@@ -926,11 +948,15 @@ function viewIncome(){
   '<section class="hero"><div><p class="eyebrow">Balance · '+esc(monthName(ym))+'</p><div class="big'+(mb.bal<0?' neg':'')+'">'+balD.main+'</div><div class="big2">'+balD.sub+'</div>'+
     '<p class="muted" style="font-size:13px">'+(mb.bal<0?'Spending is ahead of income this month.':mb.inc>0?'You kept '+mb.rate.toFixed(0)+'% of what you earned.':'Add earnings to see what is left.')+'</p>'+
     '<label class="check" style="margin:8px 0 0"><input type="checkbox" id="f-dues"'+(S.settings.balanceDues?' checked':'')+'>Count loan payments and card installments as spending</label></div>'+
-    '<div class="stats">'+statD('Income',mb.inc,p,'pos')+statD('Expenses',mb.exp,p)+(S.settings.balanceDues?statD('Loan & card dues',mb.dues,p):'')+'<div class="stat"><small>Savings rate</small><b class="'+sgn(mb.rate)+'">'+(mb.rate==null?'—':mb.rate.toFixed(0)+'%')+'</b></div></div></section>'+
-  '<div class="grid2"><section class="panel"><h2>Earnings</h2>'+
-  (list.length?'<ul class="list">'+list.map(i=>'<li class="row"><span class="dot" style="background:var(--good)"></span><div class="rmain"><b>'+esc(i.source)+'</b><span>'+(i.recurring?'Monthly since '+esc(monthShort(i.date.slice(0,7))+' '+i.date.slice(0,4))+(i.end?' until '+esc(monthShort(i.end)+' '+i.end.slice(0,4)):''):esc(fmtDate(i.date)))+(i.note?' · '+esc(i.note):'')+'</span></div><div class="ramt">'+dual(i.amount,i.currency,'pos')+'</div><div class="ract">'+iconBtn('edit-inc',i.id,'edit','Edit income')+iconBtn('del-inc',i.id,'trash','Delete income',true)+'</div></li>').join('')+'</ul>':'<div class="empty"><b>No income for '+esc(monthName(ym))+'</b>Add a salary (repeats monthly) or a one-off payment.</div>')+
-  '</section><section class="panel"><h2>Last six months</h2><div class="scroll"><table class="tbl" style="min-width:0"><thead><tr><th>Month</th><th class="r">Income</th><th class="r">Spending</th><th class="r">Balance</th></tr></thead><tbody>'+
-  months.slice().reverse().map(m=>{const d=monthBalance(m);return '<tr><td>'+esc(monthShort(m))+' '+m.slice(2,4)+'</td><td class="r">'+compact(d.inc)+'</td><td class="r">'+compact(d.out)+'</td><td class="r '+sgn(d.bal)+'">'+(d.bal<0?'−':'')+compact(Math.abs(d.bal))+'</td></tr>'}).join('')+
+    '<div class="stats">'+(mb.tax>0?statD('Gross income',mb.gross,p)+statD('Income tax',mb.tax,p,'neg',(mb.tax/mb.gross*100).toFixed(1)+'% of gross')+statD('Net income',mb.inc,p,'pos'):statD('Income',mb.inc,p,'pos'))+statD('Expenses',mb.exp,p)+(S.settings.balanceDues?statD('Loan & card dues',mb.dues,p):'')+'<div class="stat"><small>Savings rate</small><b class="'+sgn(mb.rate)+'">'+(mb.rate==null?'—':mb.rate.toFixed(0)+'%')+'</b></div></div></section>'+
+  (()=>{ /* tax so far this year */
+    const y=ym.slice(0,4);let tx=0,gr=0;for(let m=1;m<=parseInt(ym.slice(5,7),10);m++){const k=y+'-'+pad(m);tx+=incomeTaxSum(k).total;gr+=incomeGrossSum(k).total}
+    return tx>0?'<section class="panel" style="margin-bottom:12px"><div class="stats">'+statD('Income tax · Jan–'+monthShort(ym)+' '+y,tx,p,'neg')+statD('Gross income · same period',gr,p)+statD('Net income · same period',gr-tx,p,'pos')+'<div class="stat"><small>Effective tax rate</small><b>'+(gr>0?(tx/gr*100).toFixed(1)+'%':'—')+'</b></div></div></section>':'';
+  })()+
+  '<div class="grid2"><section class="panel"><h2>Earnings</h2><p class="muted" style="font-size:12px;margin:-4px 0 4px">Amounts shown after tax.</p>'+
+  (list.length?'<ul class="list">'+list.map(i=>'<li class="row"><span class="dot" style="background:var(--good)"></span><div class="rmain"><b>'+esc(i.source)+'</b><span>'+(i.recurring?'Monthly since '+esc(monthShort(i.date.slice(0,7))+' '+i.date.slice(0,4))+(i.end?' until '+esc(monthShort(i.end)+' '+i.end.slice(0,4)):''):esc(fmtDate(i.date)))+(i.note?' · '+esc(i.note):'')+'</span></div><div class="ramt">'+dual(incNet(i),i.currency,'pos')+(incTax(i)>0?'<small style="display:block;font-size:11.5px;color:var(--muted)">Gross '+money(i.amount,i.currency)+' · tax '+money(incTax(i),i.currency)+(taxLabel(i)==='fixed'?'':' ('+taxLabel(i)+')')+'</small>':'')+'</div><div class="ract">'+iconBtn('edit-inc',i.id,'edit','Edit income')+iconBtn('del-inc',i.id,'trash','Delete income',true)+'</div></li>').join('')+'</ul>':'<div class="empty"><b>No income for '+esc(monthName(ym))+'</b>Add a salary (repeats monthly) or a one-off payment.</div>')+
+  '</section><section class="panel"><h2>Last six months</h2><div class="scroll"><table class="tbl" style="min-width:0"><thead><tr><th>Month</th><th class="r">Net income</th><th class="r">Tax</th><th class="r">Spending</th><th class="r">Balance</th></tr></thead><tbody>'+
+  months.slice().reverse().map(m=>{const d=monthBalance(m);return '<tr><td>'+esc(monthShort(m))+' '+m.slice(2,4)+'</td><td class="r">'+compact(d.inc)+'</td><td class="r">'+(d.tax>0?compact(d.tax):'—')+'</td><td class="r">'+compact(d.out)+'</td><td class="r '+sgn(d.bal)+'">'+(d.bal<0?'−':'')+compact(Math.abs(d.bal))+'</td></tr>'}).join('')+
   '</tbody></table></div><p class="muted" style="font-size:12px;margin-top:6px">Figures in '+p+'. Switch PHP/USD at the top.</p></section></div>';
 }
 function allocBar(){
@@ -984,8 +1010,42 @@ function viewExpenses(){
   (bi?statD('Budget left · '+bi.label,bi.left,p,sgn(bi.left),'of '+money(bi.b,p)):'')+
   (()=>{const cash=list.filter(e=>(e.pay||'cash')==='cash'),card=list.filter(e=>e.pay&&e.pay!=='cash');return cash.length&&card.length?statD('Cash',sumConv(cash,p,S.rates,e=>e.amount,e=>e.currency).total,p)+statD('Credit cards',sumConv(card,p,S.rates,e=>e.amount,e=>e.currency).total,p):''})()+
   Object.keys(byCur).map(c=>'<div class="stat"><small>Entered in '+esc(c)+'</small><b>'+money(byCur[c],c)+'</b></div>').join('')+'</div>'+
-  (list.length?'<ul class="list">'+list.map(e=>{const c=catOf(e.catId);return '<li class="row"><span class="dot" style="background:'+c.color+'"></span><div class="rmain"><b>'+esc(c.name)+'</b><span>'+esc(fmtDate(e.date))+' · '+payTag(e)+(e.note?' · '+esc(e.note):'')+'</span></div><div class="ramt">'+dual(e.amount,e.currency)+'</div><div class="ract">'+iconBtn('dup-exp',e.id,'plus','Duplicate as today')+iconBtn('edit-exp',e.id,'edit','Edit expense')+iconBtn('del-exp',e.id,'trash','Delete expense',true)+'</div></li>'}).join('')+'</ul>':'<div class="empty"><b>No expenses found</b>'+(ui.expQ?'Try a different search.':'Add one to start tracking.')+'</div>')+
-  '</section>';
+  '</section>'+
+  (list.length?expGroups(list,p):'<section class="panel empty"><b>No expenses found</b>'+(ui.expQ||ui.expPay&&ui.expPay!=='all'?'Try a different search or filter.':'Add one to start tracking.')+'</section>');
+}
+/* One expense line inside a group. Category view shows the date; date view shows the category. */
+function expItem(e,mode){
+  const c=catOf(e.catId),d=parseD(e.date);
+  const lead=mode==='cat'?'<div class="dt"><b>'+d.getDate()+'</b><span>'+esc(d.toLocaleDateString('en-US',{weekday:'short'}))+'</span></div>':'<span class="dot" style="background:'+c.color+'"></span>';
+  const title=mode==='cat'?(e.note?esc(e.note):'<span class="muted" style="font-weight:500">No note</span>'):esc(c.name);
+  const sub=(mode==='cat'?esc(fmtDate(e.date)):(e.note?esc(e.note):''))+((mode==='cat'||e.note)?' · ':'')+payTag(e);
+  return '<li class="erow '+mode+'">'+lead+'<div class="rmain"><b>'+title+'</b><span>'+sub+'</span></div><div class="ramt">'+dual(e.amount,e.currency)+'</div><div class="ract">'+iconBtn('dup-exp',e.id,'plus','Duplicate as today')+iconBtn('edit-exp',e.id,'edit','Edit expense')+iconBtn('del-exp',e.id,'trash','Delete expense',true)+'</div></li>';
+}
+function expGroups(list,p){
+  const mode=ui.expView==='date'?'date':'cat',map=new Map();
+  list.forEach(e=>{const k=mode==='cat'?e.catId:e.date;if(!map.has(k))map.set(k,[]);map.get(k).push(e)});
+  let groups=Array.from(map.entries()).map(([k,items])=>({k,items,total:sumConv(items,p,S.rates,e=>e.amount,e=>e.currency).total}));
+  groups.sort(mode==='cat'?(a,b)=>b.total-a.total:(a,b)=>b.k.localeCompare(a.k));
+  const keys=groups.map(g=>'ex:'+mode+':'+g.k),allClosed=keys.every(k=>ui.collapsed.has(k));
+  const bar='<div class="ctools" style="justify-content:space-between"><div class="seg" role="group" aria-label="Group expenses">'+[['cat','By category'],['date','By date']].map(m=>'<button type="button" data-act="exp-view" data-id="'+m[0]+'" aria-pressed="'+(mode===m[0])+'">'+m[1]+'</button>').join('')+'</div>'+
+    '<button class="btn sm" type="button" data-act="exp-fold" data-id="'+(allClosed?'open':'close')+'">'+(allClosed?'Expand all':'Collapse all')+'</button></div>';
+  return bar+'<div class="stack">'+groups.map(g=>{
+    const n=g.items.length,cnt=n+' entr'+(n===1?'y':'ies');
+    let title,meta,top='';
+    if(mode==='cat'){
+      const c=catOf(g.k),bi=S.categories.some(x=>x.id===g.k)?budgetInfo(c,ui.expMonth):null;
+      title='<span class="dot" style="display:inline-block;width:11px;height:11px;margin-right:8px;vertical-align:1px;background:'+c.color+'"></span>'+esc(c.name);
+      meta=cnt+(bi?' · '+(bi.over?'<span class="neg">over budget by '+money(-bi.left,p)+'</span>':money(bi.left,p)+' left of '+money(bi.b,p))+' ('+esc(bi.label)+')':'');
+      if(bi)top='<div class="prog" style="margin:10px 0 2px"><i style="width:'+Math.min(100,bi.pct).toFixed(1)+'%;background:'+(bi.over?'var(--bad)':c.color)+'"></i></div>';
+    }else{
+      const d=parseD(g.k);
+      title=esc(d.toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'}));
+      const cats=Array.from(new Set(g.items.map(e=>catOf(e.catId).name)));
+      meta=cnt+' · '+esc(cats.slice(0,3).join(', '))+(cats.length>3?' +'+(cats.length-3):'');
+    }
+    const items=g.items.slice().sort((a,b)=>b.date.localeCompare(a.date));
+    return grp('ex:'+mode+':'+g.k,title,meta,top+'<ul class="list">'+items.map(e=>expItem(e,mode)).join('')+'</ul>',dual(g.total,p));
+  }).join('')+'</div>';
 }
 function viewCategories(){
   const p=PRI(),ym=todayStr().slice(0,7);
@@ -1371,15 +1431,31 @@ function updateConv0(){
 }
 function incomeForm(i){
   const isNew=!i;
-  i=i||{source:'',amount:'',currency:'PHP',date:todayStr(),recurring:true,end:'',note:''};
+  i=i||{source:'',amount:'',currency:'PHP',date:todayStr(),recurring:true,end:'',note:'',taxMode:'none',taxValue:''};
   modal(isNew?'Add income':'Edit income',
   '<form data-form="inc" data-id="'+esc(i.id||'')+'" autocomplete="off"><div class="fld"><label for="f-isrc">Source</label><input id="f-isrc" name="source" type="text" maxlength="60" required list="src-list" placeholder="e.g. Salary" value="'+esc(i.source)+'"><datalist id="src-list"><option value="Salary"><option value="Freelance project"><option value="Business"><option value="Rental income"><option value="Dividends"><option value="Bonus"><option value="Allowance"></datalist></div>'+
-  '<div class="two"><div class="fld"><label for="f-iamt">Amount</label><input id="f-iamt" name="amount" data-amt type="number" step="any" min="0" inputmode="decimal" required value="'+esc(i.amount)+'"></div><div class="fld"><label for="f-icur">Currency</label><select id="f-icur" name="currency" data-cur>'+curOptions(i.currency)+'</select></div></div><p class="conv"></p>'+
+  '<div class="two"><div class="fld"><label for="f-iamt">Amount before tax</label><input id="f-iamt" name="amount" data-amt type="number" step="any" min="0" inputmode="decimal" required value="'+esc(i.amount)+'"></div><div class="fld"><label for="f-icur">Currency</label><select id="f-icur" name="currency" data-cur>'+curOptions(i.currency)+'</select></div></div><p class="conv"></p>'+
+  '<div class="two"><div class="fld"><label for="f-itaxm">Income tax</label><select id="f-itaxm" name="taxMode">'+[['none','No tax'],['pct','Percentage (%)'],['amt','Fixed amount']].map(o=>'<option value="'+o[0]+'"'+((i.taxMode||'none')===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select></div>'+
+  '<div class="fld" id="f-itaxv-w"'+((i.taxMode||'none')==='none'?' hidden':'')+'><label for="f-itaxv" id="f-itaxv-l">'+(i.taxMode==='amt'?'Tax amount':'Tax rate (%)')+'</label><input id="f-itaxv" name="taxValue" type="number" step="any" min="0" inputmode="decimal" value="'+(num(i.taxValue)>0?esc(i.taxValue):'')+'"></div></div>'+
+  '<div class="prev" id="f-itax-prev"'+((i.taxMode||'none')==='none'?' hidden':'')+'></div>'+
   '<label class="check"><input type="checkbox" name="recurring" id="f-irec"'+(i.recurring?' checked':'')+'>Repeats every month (e.g. salary)</label>'+
   '<div class="two"><div class="fld"><label for="f-idate" id="f-idate-l">'+(i.recurring?'Starting':'Date received')+'</label><input id="f-idate" name="date" type="date" required value="'+esc(i.date)+'"></div><div class="fld" id="f-iend-w"'+(i.recurring?'':' hidden')+'><label for="f-iend">Ends (optional)</label><input id="f-iend" name="end" type="month" value="'+esc(i.end||'')+'"></div></div>'+
   '<div class="fld"><label for="f-inote">Note</label><input id="f-inote" name="note" type="text" maxlength="120" placeholder="Optional" value="'+esc(i.note||'')+'"></div>'+
   '<div class="acts"><button class="btn gold" type="submit">Save income</button><button class="btn" type="button" data-act="close">Cancel</button></div></form>');
-  updateConv();
+  updateConv();updateIncTax();
+}
+/* Live tax preview in the income form */
+function updateIncTax(){ui.noMask=true;try{updateIncTax0()}finally{ui.noMask=false}}
+function updateIncTax0(){
+  const f=$('form[data-form="inc"]');if(!f)return;
+  const mode=$('#f-itaxm').value,cur=$('#f-icur').value,amt=num($('#f-iamt').value),v=num($('#f-itaxv').value);
+  $('#f-itaxv-w').hidden=mode==='none';const pv=$('#f-itax-prev');pv.hidden=mode==='none';
+  $('#f-itaxv-l').textContent=mode==='amt'?'Tax amount ('+cur+')':'Tax rate (%)';
+  if(mode==='none')return;
+  if(!(amt>0)||!(v>0)){pv.textContent=mode==='pct'?'Enter the amount and the tax rate to see your take-home pay.':'Enter the amount and the tax to see your take-home pay.';return}
+  const r={amount:amt,taxMode:mode,taxValue:v},tax=incTax(r),net=amt-tax;
+  pv.innerHTML='Tax '+money(tax,cur)+(mode==='amt'?' ('+(tax/amt*100).toFixed(1)+'%)':'')+' · take-home <b>'+money(net,cur)+'</b> <span style="font-weight:500">('+others(net,cur)+')</span>'+
+    ((mode==='pct'&&v>100)||(mode==='amt'&&v>amt)?'<br><span class="neg">Tax cannot be more than the amount.</span>':'');
 }
 function accountForm(a){
   const isNew=!a;
@@ -1636,6 +1712,8 @@ function handle(a,el){
     case 'csel':ui.cardSel=id||'all';render();break;
     case 'cg':ui.cardGroup=id;render();break;
     case 'cmonth':ui.cardMonth=id;render();break;
+    case 'exp-view':ui.expView=id;render();break;
+    case 'exp-fold':{const mode=ui.expView==='date'?'date':'cat';const ks=Array.from(new Set(expFiltered().map(e=>'ex:'+mode+':'+(mode==='cat'?e.catId:e.date))));ks.forEach(k=>id==='close'?ui.collapsed.add(k):ui.collapsed.delete(k));render();break}
     case 'toggle-grp':{const k=el.dataset.key;if(ui.collapsed.has(k))ui.collapsed.delete(k);else ui.collapsed.add(k);render();break}
     case 'rename':titleForm();break;
     case 'title-reset':S.settings.title=DEFAULT_TITLE;save();closeModal();render();toast('Name reset');break;
@@ -1770,7 +1848,10 @@ document.addEventListener('submit',function(ev){
   }else if(kind==='inc'){
     const amount=num(fd.get('amount')),source=String(fd.get('source')).trim(),rec=!!fd.get('recurring');
     if(!source||!(amount>0)){toast('Enter a source and an amount above zero');return}
-    const r={source,amount,currency:fd.get('currency'),date:fd.get('date'),recurring:rec,end:rec?String(fd.get('end')||''):'',note:String(fd.get('note')||'').trim()};
+    const taxMode=['pct','amt'].includes(fd.get('taxMode'))?fd.get('taxMode'):'none',taxValue=taxMode==='none'?0:Math.max(0,num(fd.get('taxValue'))||0);
+    if(taxMode==='pct'&&taxValue>100){toast('Tax rate cannot be more than 100%');return}
+    if(taxMode==='amt'&&taxValue>amount){toast('Tax cannot be more than the amount');return}
+    const r={source,amount,currency:fd.get('currency'),date:fd.get('date'),recurring:rec,end:rec?String(fd.get('end')||''):'',note:String(fd.get('note')||'').trim(),taxMode:taxValue>0?taxMode:'none',taxValue};
     if(id)Object.assign(S.income.find(x=>x.id===id),r);else S.income.push(Object.assign({id:uid()},r));
     if(!rec)ui.incMonth=r.date.slice(0,7);
     save();render();closeModal();toast('Income saved');
@@ -1816,6 +1897,12 @@ document.addEventListener('change',function(ev){
     case 'f-irec':{$('#f-iend-w').hidden=!t.checked;$('#f-idate-l').textContent=t.checked?'Starting':'Date received';break}
     case 'f-ecat':{const c=S.categories.find(x=>x.id===t.value);if(c){const s=$('#f-ecur');s.innerHTML=curOptions(c.currency);updateConv();updateExpCard()}break}
     case 'f-epay':case 'f-edate':case 'f-ecur':updateExpCard();break;
+    case 'f-itaxm':case 'f-icur':updateIncTax();break;
+    case 'f-isrc':{ /* reuse the tax setting last used for the same source */
+      const m=$('#f-itaxm');if(m&&m.value==='none'&&!$('form[data-form="inc"]').dataset.id){
+        const prev=S.income.filter(x=>x.source.toLowerCase()===t.value.trim().toLowerCase()&&x.taxMode!=='none').sort((a,b)=>b.date.localeCompare(a.date))[0];
+        if(prev){m.value=prev.taxMode;$('#f-itaxv').value=prev.taxValue;updateIncTax();toast('Using the tax from your last '+prev.source+' entry')}
+      }break}
     case 'f-efirst':$('form[data-form="exp"]').dataset.touched='1';updateExpCard();break;
     case 'f-pay':ui.expPay=t.value;render();break;
     case 'f-pcard':case 'f-pdate':{
@@ -1849,6 +1936,7 @@ document.addEventListener('input',function(ev){
   }
   if(t.closest&&t.closest('#modal form'))updateConv();
   if(t.closest&&t.closest('form[data-form="exp"]')&&t.id!=='f-efirst')updateExpCard();
+  if(t.closest&&t.closest('form[data-form="inc"]'))updateIncTax();
   if(t.closest&&t.closest('form[data-form="loan"]'))updateLoanPreview();
   else if(t.closest&&t.closest('form[data-form="pur"]'))updatePurPreview();
   else if(t.id==='cv-amt')updateConverter();
